@@ -4532,6 +4532,30 @@ function drawSheepObstacle(ctx,type,size){
     ctx.beginPath();ctx.ellipse(size*0.5,-size*0.26,size*0.07,size*0.14,0,0,Math.PI*2);ctx.stroke();
   }
 }
+/* コースの描画ジオメトリ。参加人数によらず「8レーン分」を基準に固定する。
+   レーンの高さ・羊の大きさ・障害物の大きさ・ジャンプの高さ（ピクセル）と、
+   奥ほど小さく見える遠近の割合は、2人でも8人でも同じになる。
+   人数が少ないときは、実際のレーンを手前（下）側に寄せて置き、
+   空いた奥のレーン分は空・丘・草の余白になる（羊や障害物は大きくならない）。
+   一番手前のレーンは人数によらず同じ位置・同じ大きさ（倍率1）になる。 */
+function sheepCourseGeometry(W,H,count){
+  let n=Math.max(1,count||1);
+  let refLanes=Math.max(8,n);
+  let viewUnits=W<600?275:440,ppu=W/viewUnits;
+  let horizonTop=H*0.27;
+  let laneH=(H*0.995-horizonTop)/refLanes;
+  let laneOffset=refLanes-n;
+  let courseTop=horizonTop+laneOffset*laneH;
+  let virtualLane=(lane)=>lane+laneOffset;
+  let laneScale=(lane)=>0.68+0.32*(virtualLane(lane)/(refLanes-1));
+  let laneY=(lane)=>courseTop+(lane+0.82)*laneH;
+  let sheepU=(lane)=>Math.max(26,Math.min(64,laneH*0.92))*laneScale(lane);
+  let obstacleSize=(lane)=>Math.min(laneH*0.8*laneScale(lane)+8,26*ppu*laneScale(lane));
+  let jumpPx=(jumpY)=>jumpY*ppu*1.55;
+  return{viewUnits:viewUnits,ppu:ppu,courseTop:courseTop,laneH:laneH,
+    virtualLane:virtualLane,laneScale:laneScale,laneY:laneY,
+    sheepU:sheepU,obstacleSize:obstacleSize,jumpPx:jumpPx};
+}
 function sheepGameView(t){
   let e=t.battle,n=t.players,i=t.myPlayerId;
   let me=i!=null?n.find((p)=>p.id===i)??null:null;
@@ -4646,10 +4670,11 @@ function sheepGameView(t){
       let sNow=Date.now()+offset.current;
       let ordered=sheepLaneOrder(players,myId);
       let count=Math.max(1,ordered.length);
-      let viewUnits=W<600?275:440,ppu=W/viewUnits;
-      let trackTop=H*0.27,laneH=(H*0.995-trackTop)/count;
-      let laneY=(lane)=>trackTop+(lane+0.82)*laneH;
-      let laneScale=(lane)=>count<=1?1:0.68+0.32*(lane/(count-1));
+      /* 8レーン基準で固定（人数が少ない分は奥側の余白になる） */
+      let geo=sheepCourseGeometry(W,H,count);
+      let viewUnits=geo.viewUnits,ppu=geo.ppu;
+      let trackTop=geo.courseTop,laneH=geo.laneH;
+      let laneY=geo.laneY,laneScale=geo.laneScale;
       /* 表示位置をなめらかに追従させる */
       for(let p of players){
         let d=dispRef.current[p.id];
@@ -4787,14 +4812,11 @@ function sheepGameView(t){
       ordered.forEach((p,lane)=>{
         let groundY=laneY(lane),sc=laneScale(lane);
         let obs=sheepObstacles(bt.sheepSeed??1,p.id);
-        /* 障害物の大きさは試作版（常に8レーン）と同じくらいに抑える。
-           参加者が少ないと laneH が大きくなり、そのまま比例させると障害物だけが
-           羊（大きさに上限あり）やジャンプの高さ（ppu基準で固定）に対して
-           大きくなりすぎて、見た目でも判定でも跳び越せなくなるため、
+        /* 障害物の大きさは8レーン基準の laneH から決まるので人数で変わらない。
            ワールド単位で約26単位（当たり判定の幅±13単位とほぼ同じ）を上限にする。
            当たり判定自体は試作版と同じ（中心±13単位、ジャンプ高さ9.5未満でつまずく）で、
            手前・奥のレーンによらず同じ。 */
-        let osize=Math.min(laneH*0.8*sc+8,26*ppu*sc);
+        let osize=geo.obstacleSize(lane);
         obs.forEach((o,oi2)=>{
           let px=sxOf(o.x);
           if(px<-70||px>W+70)return;
@@ -4808,14 +4830,14 @@ function sheepGameView(t){
         let px=sxOf(d.x);
         if(px<-130||px>W+130)return;
         let isMe=myId!=null&&p.id===myId;
-        let u=Math.max(26,Math.min(64,laneH*0.92))*sc;
+        let u=geo.sheepU(lane);
         let jumpAt=p.sheepJumpAt||0;
         if(isMe)jumpAt=Math.max(jumpAt,localJumpAtRef.current);
         let jumpY=sheepJumpHAt(jumpAt,sNow);
         let running=bt.phase==="sheepPlaying"&&(p.sheepSpeed||0)>4&&p.sheepFinishedAt==null;
         let bob=jumpY<=0&&running?Math.abs(Math.sin(d.phase))*u*0.07:0;
         let idleBob=bt.phase!=="sheepPlaying"?Math.sin(tsNow()/420+lane*1.7)*u*0.04:0;
-        let y=groundY-jumpY*ppu*1.55-bob-idleBob;
+        let y=groundY-geo.jumpPx(jumpY)-bob-idleBob;
         ctx.fillStyle="rgba(90,55,20,"+Math.max(0.1,Math.min(0.34,0.34-jumpY*0.012))+")";
         ctx.beginPath();
         ctx.ellipse(px,groundY+3,u*0.78*Math.max(0.55,Math.min(1,1-jumpY*0.012)),u*0.15,0,0,Math.PI*2);
