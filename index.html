@@ -4787,7 +4787,14 @@ function sheepGameView(t){
       ordered.forEach((p,lane)=>{
         let groundY=laneY(lane),sc=laneScale(lane);
         let obs=sheepObstacles(bt.sheepSeed??1,p.id);
-        let osize=laneH*0.8*sc+8;
+        /* 障害物の大きさは試作版（常に8レーン）と同じくらいに抑える。
+           参加者が少ないと laneH が大きくなり、そのまま比例させると障害物だけが
+           羊（大きさに上限あり）やジャンプの高さ（ppu基準で固定）に対して
+           大きくなりすぎて、見た目でも判定でも跳び越せなくなるため、
+           ワールド単位で約26単位（当たり判定の幅±13単位とほぼ同じ）を上限にする。
+           当たり判定自体は試作版と同じ（中心±13単位、ジャンプ高さ9.5未満でつまずく）で、
+           手前・奥のレーンによらず同じ。 */
+        let osize=Math.min(laneH*0.8*sc+8,26*ppu*sc);
         obs.forEach((o,oi2)=>{
           let px=sxOf(o.x);
           if(px<-70||px>W+70)return;
