@@ -1715,6 +1715,18 @@ async function tickSnow(t){
     let c=sim.chars[p.id];
     if(c)p.snowX=Math.round(c.x*100)/100;
   }
+  /* 雪玉スナップショットはFirebaseへ書くだけでなく、進行役のローカル
+     モデル（meta）にも反映する。進行役の画面はFirebaseの購読ではなく
+     ローカルモデルから描くので、ここを忘れると進行役の画面だけ
+     敵・味方の雪玉が一切描かれない（自分の雪玉だけ先行表示で見える）。 */
+  let ballsSnap=sim.balls.map((b)=>({
+    id:b.id,team:b.team,throwerId:b.throwerId,
+    x:Math.round(b.x*100)/100,y:Math.round(b.y*100)/100,z:Math.round(b.z*100)/100,
+    vx:Math.round(b.vx*100)/100,vy:Math.round(b.vy*100)/100,vz:Math.round(b.vz*100)/100
+  }));
+  meta.snowBlueScore=sim.score[0];
+  meta.snowRedScore=sim.score[1];
+  meta.snowBalls=ballsSnap;
   if(now>=deadline){
     await finishSnowToResult(t,log);
     return;
@@ -1725,11 +1737,7 @@ async function tickSnow(t){
       "meta/snowBlueScore":sim.score[0],
       "meta/snowRedScore":sim.score[1],
       "meta/snowLastHit":meta.snowLastHit??null,
-      "meta/snowBalls":sim.balls.map((b)=>({
-        id:b.id,team:b.team,throwerId:b.throwerId,
-        x:Math.round(b.x*100)/100,y:Math.round(b.y*100)/100,z:Math.round(b.z*100)/100,
-        vx:Math.round(b.vx*100)/100,vy:Math.round(b.vy*100)/100,vz:Math.round(b.vz*100)/100
-      }))
+      "meta/snowBalls":ballsSnap
     };
     for(let p of t.players){
       updates[`players/${p.id}/snowX`]=p.snowX??0;
@@ -7187,25 +7195,52 @@ be(()=>{
     return{group:grp,armL:armL,armR:armR,held:held,coatMat:coatMat,
       dispX:p.snowX??0,phase:Math.random()*Math.PI*2,throwAnim:0,hitAnim:0,flashT:0};
   };
-  let ballGeo=new qi(0.25,16,12);
+  /* 雪玉は試作より少し大きく（半径0.25→0.34）し、チーム色の輪郭を
+     付けて白い背景・雪面に溶けないようにする。軌跡は試作と同じ
+     「細いライン＋チーム色の点の列」の二重描画に戻し、点は太く
+     （0.42→0.66）長く（30→46フレーム分）して、飛んでくるのが
+     はっきり見えるようにする。味方・自分の雪玉も同じ描画。 */
+  let ballGeo=new qi(0.34,18,14);
+  let ballShellGeo=new qi(0.43,18,14);
   let ballMat=new ui({color:0xf4faff,roughness:0.55,emissive:0x9db8cc,emissiveIntensity:0.55});
   let partGeo=new qi(0.09,8,6);
-  let TRAIL_N=30;
+  let TRAIL_N=46;
+  let trailDotTex=(()=>{
+    let cv=document.createElement("canvas");cv.width=cv.height=64;
+    let g=cv.getContext("2d");
+    let grad=g.createRadialGradient(32,32,2,32,32,30);
+    grad.addColorStop(0,"rgba(255,255,255,1)");
+    grad.addColorStop(0.65,"rgba(255,255,255,0.9)");
+    grad.addColorStop(1,"rgba(255,255,255,0)");
+    g.fillStyle=grad;g.fillRect(0,0,64,64);
+    return new Xi(cv);
+  })();
   let makeBallMesh=(team)=>{
-    let mesh=new Xt(ballGeo,ballMat);
-    mesh.castShadow=true;
+    let mesh=new Xn();
+    let core=new Xt(ballGeo,ballMat);
+    core.castShadow=true;
+    mesh.add(core);
+    let shell=new Xt(ballShellGeo,new Qs({
+      color:team===0?0x1b5cb8:0xb92e2e,side:1}));   // side:1=BackSide（輪郭）
+    mesh.add(shell);
     scene.add(mesh);
     let geo=new sn();
     geo.setAttribute("position",new Un(new Float32Array(3*TRAIL_N),3));
+    let line=new Av(geo,new qu({
+      color:team===0?0x2f7fe0:0xe0524d,transparent:true,opacity:0.95}));
+    line.frustumCulled=false;
+    scene.add(line);
     let trail=new Hl(geo,new Fl({
-      color:team===0?0x1b6fd0:0xd92b2b,size:0.42,transparent:true,opacity:0.5,depthWrite:false}));
+      color:team===0?0x1b6fd0:0xd92b2b,size:0.66,map:trailDotTex,
+      transparent:true,opacity:0.75,depthWrite:false}));
     trail.frustumCulled=false;
     scene.add(trail);
-    return{mesh:mesh,trail:trail,hist:[]};
+    return{mesh:mesh,trail:trail,line:line,hist:[]};
   };
   let removeBallMesh=(b)=>{
-    scene.remove(b.mesh);scene.remove(b.trail);
-    b.trail.geometry.dispose();b.trail.material.dispose();
+    scene.remove(b.mesh);scene.remove(b.trail);scene.remove(b.line);
+    b.trail.geometry.dispose();b.trail.material.dispose();b.line.material.dispose();
+    b.mesh.children.forEach((c)=>{if(c.material!==ballMat)c.material.dispose();});
   };
   let state={
     chars:new Map(),balls:new Map(),localBalls:[],suppressed:new Set(),
@@ -7315,10 +7350,14 @@ be(()=>{
       seen.add(b.id);
       let entry=state.balls.get(b.id);
       if(!entry){
-        if(meNow&&b.throwerId===meNow.id&&state.localBalls.length>0){
+        let ownLocal=(meNow&&b.throwerId===meNow.id)
+          ?state.localBalls.find((lb)=>!lb.matched):null;
+        if(ownLocal){
+          /* 自分の雪玉は先行表示をそのまま飛ばし、スナップショット側の
+             同じ雪玉は二重に描かない。先行表示を消してしまうと、
+             自分の雪玉が途中で消えて見えなくなる。 */
+          ownLocal.matched=true;
           state.suppressed.add(b.id);
-          let local=state.localBalls.shift();
-          removeBallMesh(local.vis);
         }else if(!(meNow&&b.throwerId===meNow.id)){
           sfxRef.current("throw");
           let thrower=state.chars.get(b.throwerId);
@@ -7336,6 +7375,7 @@ be(()=>{
       let cz=entry.snap.z+entry.snap.vz*age;
       entry.vis.mesh.visible=!state.suppressed.has(b.id);
       entry.vis.trail.visible=!state.suppressed.has(b.id);
+      entry.vis.line.visible=!state.suppressed.has(b.id);
       entry.vis.mesh.position.set(mir?-cx:cx,cy,mir?-cz:cz);
       entry.vis.hist.unshift(mir?-cx:cx,cy,mir?-cz:cz);
       if(entry.vis.hist.length>TRAIL_N*3)entry.vis.hist.length=TRAIL_N*3;
